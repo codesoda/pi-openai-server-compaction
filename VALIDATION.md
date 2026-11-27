@@ -1,6 +1,28 @@
 # Validation
 
-## Current Responses compaction v2 validation
+## Pi 1.5.2 compatibility fix
+
+Validated with the installed Pi 1.5.2 packages, not just hand-written payload fixtures:
+
+- Type checking and the existing offline smoke suite pass.
+- All 8 payload regression tests pass. They use Pi's actual Responses converters with both `supportsMidConvoSystemMessages` and `supportsAdditionalTools` enabled and no top-level `tools`.
+- Coverage includes first and later continuations, tool additions/redefinitions/removals/re-addition, current system-section replacement/deletion, ordered request controls, immutable remote history, legacy top-level fields, and direct-stream continuation offsets.
+- A separate Pi 0.80.9 dependency environment passes type checking and smoke. The legacy payload test passes; the 7 transcript-specific tests explicitly skip because those APIs do not exist there.
+
+Live subscription verification also passes separately on `openai-codex/gpt-6-sol` and `openai-codex/gpt-6-astra`. Each run executes one harmless probe tool before a real Responses v2 compaction, then executes it on two subsequent prompts. All four post-compaction requests per run contain the opaque artifact and exactly the probe declaration in `additional_tools`, with no top-level `tools`.
+
+The live harness uses an in-memory session/settings, a temporary workspace and Codex home, only this extension plus the probe, and `ReadOnlyAuthStorage`. It does not write credentials or existing sessions. Run with Pi 1.5.2 peers available:
+
+```bash
+npm run test:live:codex-tools
+PI_COMPACTION_TEST_MODEL=gpt-6-astra npm run test:live:codex-tools
+```
+
+`PI_COMPACTION_TEST_AUTH` can select another existing auth file; it remains read-only. No automatic login or writable credential fallback is used.
+
+The declared peer range retains `>=0.80.9 <0.81.0` and adds exactly `1.5.2`. No claim is made for intervening or future versions. Direct OpenAI WS compatibility has offline coverage only in this validation pass; the older full RPC/model-switch/fork/resume suite below was not rerun on 1.5.2.
+
+## Earlier Responses compaction v2 validation
 
 The full live Pi RPC suite passes with both:
 

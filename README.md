@@ -75,7 +75,7 @@ pi -e ./src/index.ts --model openai/gpt-5.6-luna
 ## Requirements
 
 - Node `>= 22`
-- Pi `>=0.80.9 <0.81.0`
+- Pi `>=0.80.9 <0.81.0` or exactly `1.5.2` (see [validation](VALIDATION.md)); intervening and future releases are not claimed
 - Auth/config for the model you want to use must already work in Pi
 - A supported OpenAI Responses model, e.g. `openai/gpt-5.6-sol` or `openai-codex/gpt-5.6-sol`
 
@@ -93,6 +93,10 @@ For direct `openai/*` models between compactions, the extension also:
 - Provides a WebSocket-backed transport path with HTTP fallback
 
 For `openai-codex/*` models, the extension preserves the built-in Codex transport and only injects reconstructed remote compaction history after compaction boundaries.
+
+On Pi 1.5.2, it first folds the current transcript's system sections and tool deltas into one current system message. This resolves additions, replacements, and removals before Pi serializes the request. History replacement keeps the resulting `additional_tools` declarations and any system/developer request controls; it does not accumulate declarations from prior requests. Older top-level `tools` and `instructions` remain unchanged.
+
+After updating this checkout, run `/reload` in an idle Pi session (or restart Pi). Existing remote-compaction entries are reconstructed without editing session files. Avoid `pi update` until local changes are saved elsewhere; it may replace this local fix.
 
 ## How compaction works
 
@@ -165,7 +169,10 @@ Smoke test (offline, verifies imports and key algorithms):
 
 ```bash
 npm run smoke
+npm run test:payload
 ```
+
+`test:payload` uses the installed Pi converters. The transcript-specific cases require Pi 1.5.2 and explicitly skip on legacy Pi. The lockfile retains 0.80.9 development peers; a default `npm ci` alone does not validate 1.5.2.
 
 Live end-to-end test (requires working Pi + OpenAI auth):
 

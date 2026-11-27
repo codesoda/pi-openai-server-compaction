@@ -156,9 +156,30 @@ export function applyRemoteHistoryPayloadPatch(params: {
   payload: JsonRecord;
   explicitHistory: unknown[];
 }): JsonRecord {
+  // The incoming payload is the current request, not a delta from our last
+  // patch. Never cache/union its declarations with remote or earlier history.
+  // Pi 1.5.2 carries tools and prompt updates in input, not just top-level fields.
+  const isRequestControl = (item: unknown): boolean => isRecord(item) && (
+    item.type === "additional_tools" ||
+    item.type === "configuration_update" ||
+    ((item.type === undefined || item.type === "message") &&
+      (item.role === "system" || item.role === "developer"))
+  );
+  const controls = Array.isArray(params.payload.input)
+    ? params.payload.input.filter(isRequestControl)
+    : [];
+  const history = params.explicitHistory.filter((item) => !isRequestControl(item));
+  // Current instructions must follow the opaque (older) state, but precede
+  // post-compaction turns. Preserve the order of any later extension updates.
+  let boundary = 0;
+  history.forEach((item, index) => {
+    if (isRecord(item) && (item.type === "compaction" || item.type === "compaction_summary")) {
+      boundary = index + 1;
+    }
+  });
   const nextPayload: JsonRecord = {
     ...params.payload,
-    input: params.explicitHistory,
+    input: [...history.slice(0, boundary), ...controls, ...history.slice(boundary)],
   };
   delete nextPayload.messages;
   delete nextPayload.previous_response_id;

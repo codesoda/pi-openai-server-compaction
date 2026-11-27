@@ -38,9 +38,9 @@
     "extensions": ["./src/index.ts"]
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": ">=0.80.9 <0.81.0",
-    "@earendil-works/pi-ai": ">=0.80.9 <0.81.0",
-    "@earendil-works/pi-agent-core": ">=0.80.9 <0.81.0"
+    "@earendil-works/pi-coding-agent": ">=0.80.9 <0.81.0 || 1.5.2",
+    "@earendil-works/pi-ai": ">=0.80.9 <0.81.0 || 1.5.2",
+    "@earendil-works/pi-agent-core": ">=0.80.9 <0.81.0 || 1.5.2"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-coding-agent": { "optional": true },
@@ -50,8 +50,10 @@
   "scripts": {
     "smoke": "node --experimental-strip-types ./scripts/smoke.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "npm run typecheck && npm run smoke",
-    "test:live": "node --experimental-strip-types ./tests/live/openai-compaction-rpc-live.ts"
+    "test": "npm run typecheck && npm run smoke && npm run test:payload",
+    "test:payload": "node --experimental-strip-types --test tests/codex-payload.mjs",
+    "test:live": "node --experimental-strip-types ./tests/live/openai-compaction-rpc-live.ts",
+    "test:live:codex-tools": "node --experimental-strip-types ./tests/live/codex-tools.mjs"
   },
   "dependencies": {
     "ws": "^8.18.0"

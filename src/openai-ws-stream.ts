@@ -25,10 +25,12 @@ import {
 import { streamSimpleOpenAIResponses } from "@earendil-works/pi-ai/compat";
 import { loadConfig } from "./config.ts";
 import {
+  applyRemoteHistoryPayloadPatch,
   isDirectOpenAIResponsesModel,
   modelKey,
   thinkingLevelToResponsesReasoning,
 } from "./openai.ts";
+import { toLegacyContext } from "./pi-context.ts";
 import {
   type ContentPart,
   type FunctionToolDefinition,
@@ -86,6 +88,7 @@ type AssistantMessageWithPhase = AssistantMessage & { phase?: OpenAIResponsesAss
 type ReplayModelInfo = { input?: ReadonlyArray<string> };
 type WsTransport = "sse" | "websocket" | "auto";
 type ResponsesModel = Model<"openai-responses">;
+type ProviderContext = Parameters<StreamFunction>[1];
 type ModelDescriptor = { api: string; provider: string; id: string };
 type WsOptions = SimpleStreamOptions & {
   openaiWsWarmup?: unknown;
@@ -531,7 +534,7 @@ function buildAssistantMessageFromResponse(
         name: toolName,
         arguments: (() => {
           try {
-            return JSON.parse(item.arguments) as Record<string, unknown>;
+            return JSON.parse(item.arguments) as ToolCall["arguments"];
           } catch {
             return {};
           }
@@ -721,11 +724,12 @@ function buildFullInput(context: Context, model: ReplayModelInfo): InputItem[] {
 
 async function fallbackToHttp(
   model: ResponsesModel,
-  context: Context,
+  context: ProviderContext,
   options: SimpleStreamOptions | undefined,
   eventStream: AssistantMessageEventStreamLike,
   signal?: AbortSignal,
 ): Promise<void> {
+  const legacyContext = toLegacyContext(context);
   const sessionId = options?.sessionId;
   const remoteCompactionState = sessionId ? getRemoteCompactionState(sessionId) : undefined;
   const continuationState = sessionId ? getContinuationState(sessionId) : undefined;
@@ -737,16 +741,17 @@ async function fallbackToHttp(
       if (payload && typeof payload === "object") {
         const payloadObj = { ...(payload as Record<string, unknown>) };
         if (remoteCompactionState && remoteCompactionState.modelKey === modelKey(model)) {
-          payloadObj.input = normalizeResponseItemsForPrompt(remoteCompactionState.explicitHistory, model) as unknown[];
-          delete payloadObj.previous_response_id;
-          nextPayload = payloadObj;
+          nextPayload = applyRemoteHistoryPayloadPatch({
+            payload: payloadObj,
+            explicitHistory: normalizeResponseItemsForPrompt(remoteCompactionState.explicitHistory, model) as unknown[],
+          });
         } else if (
           typeof payloadObj.previous_response_id === "string" &&
           continuationState?.modelKey === modelKey(model) &&
           typeof continuationState.contextLength === "number" &&
           continuationState.contextLength > 0
         ) {
-          const newMessages = context.messages.slice(continuationState.contextLength);
+          const newMessages = legacyContext.messages.slice(continuationState.contextLength);
           if (newMessages.length > 0) {
             payloadObj.input = convertMessagesToInputItems(newMessages, model) as unknown[];
             nextPayload = payloadObj;
@@ -765,7 +770,7 @@ async function fallbackToHttp(
 
 async function fallbackToHttpResponses(
   model: Model<any>,
-  context: Context,
+  context: ProviderContext,
   options: SimpleStreamOptions | undefined,
   eventStream: AssistantMessageEventStreamLike,
   signal?: AbortSignal,
@@ -783,6 +788,7 @@ export function createOpenAIWebSocketStreamFn(
       const run = async () => {
         const cfg = loadConfig(process.cwd());
         const modelInfo = getModelDescriptor(model);
+        const legacyContext = toLegacyContext(context);
         if (!cfg.enabled || !cfg.usePreviousResponseId || !isDirectOpenAIResponsesModel(model)) {
           return await fallbackToHttpResponses(model, context, options, eventStream);
         }
@@ -847,8 +853,8 @@ export function createOpenAIWebSocketStreamFn(
             await runWarmUp({
               manager: session.manager,
               modelId: model.id,
-              tools: convertTools(context.tools),
-              instructions: context.systemPrompt ?? undefined,
+              tools: convertTools(legacyContext.tools),
+              instructions: legacyContext.systemPrompt ?? undefined,
               signal,
             });
           } catch {
@@ -859,10 +865,10 @@ export function createOpenAIWebSocketStreamFn(
         const remoteCompactionState = getRemoteCompactionState(sessionId);
         const continuationState = getContinuationState(sessionId);
         const typedOptions = options as WsOptions | undefined;
-        const functionTools = convertTools(context.tools);
+        const functionTools = convertTools(legacyContext.tools);
         const requestKey = buildWsRequestKey({
           model,
-          context,
+          context: legacyContext,
           tools: functionTools,
           options: typedOptions,
         });
@@ -879,7 +885,7 @@ export function createOpenAIWebSocketStreamFn(
             ? continuationState.contextLength
             : session.lastContextLength;
         const inputItems = selectInputItemsForContinuation({
-          context,
+          context: legacyContext,
           model,
           session: { lastContextLength: baselineContextLength },
           currentModelKey,
@@ -889,7 +895,7 @@ export function createOpenAIWebSocketStreamFn(
 
         const payload = buildResponseCreatePayload({
           model,
-          context,
+          context: legacyContext,
           inputItems,
           tools: functionTools,
           previousResponseId: prevResponseId,
@@ -915,7 +921,8 @@ export function createOpenAIWebSocketStreamFn(
           }),
         });
 
-        const capturedContextLength = context.messages.length;
+        // previous_response_id also covers the assistant returned by this request.
+        const capturedContextLength = legacyContext.messages.length + 1;
         let textStarted = false;
         await new Promise<void>((resolve, reject) => {
           const abortHandler = () => {

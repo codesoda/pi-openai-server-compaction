@@ -4,8 +4,9 @@
  * Wires together request patching, remote compaction, runtime state
  * reconstruction, session lifecycle cleanup, and provider override registration.
  */
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import * as piAi from "@earendil-works/pi-ai";
 import { isRecord, loadConfig } from "./config.ts";
 import { streamOpenAIResponsesWithPhase2B } from "./custom-stream.ts";
 import {
@@ -75,7 +76,8 @@ function getBranchMessages(branchEntries: BranchEntry[]): AgentMessage[] {
 }
 
 function getBranchMessageCount(branchEntries: BranchEntry[]): number {
-  return branchEntries.filter((entry) => entry.type === "message" && Boolean(entry.message)).length;
+  return branchEntries.filter((entry) => entry.type === "message" && isRecord(entry.message) &&
+    entry.message.role !== "system").length;
 }
 
 function getBranchThinkingLevel(branchEntries: BranchEntry[]): string | undefined {
@@ -206,6 +208,11 @@ export default function openaiServerCompactionExtension(pi: ExtensionAPI) {
 
     const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
     if (!auth.ok || !auth.apiKey) return undefined;
+    // Pi 1.5.2 uses null for omitted provider headers; these helpers accept
+    // concrete HTTP headers, as did older Pi releases.
+    const headers = auth.headers && Object.fromEntries(
+      Object.entries(auth.headers).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+    );
 
     const tools = buildToolsPayload(pi.getAllTools(), pi.getActiveTools());
     const sessionId = getSessionId(ctx);
@@ -230,7 +237,7 @@ export default function openaiServerCompactionExtension(pi: ExtensionAPI) {
         messages: fullBranchMessages,
         model,
         apiKey: auth.apiKey,
-        headers: auth.headers,
+        headers,
         customInstructions: event.customInstructions,
         signal: event.signal,
         thinkingLevel,
@@ -240,7 +247,7 @@ export default function openaiServerCompactionExtension(pi: ExtensionAPI) {
       callRemoteCompactionEndpoint({
         model,
         apiKey: auth.apiKey,
-        headers: auth.headers,
+        headers,
         sessionId,
         input: promptResponseItems,
         instructions: ctx.getSystemPrompt(),
@@ -307,13 +314,42 @@ export default function openaiServerCompactionExtension(pi: ExtensionAPI) {
     const responseId = extractAssistantResponseId(event.message);
     if (!responseId) return;
 
+    const branch = ctx.sessionManager.getBranch() as BranchEntry[];
+    // message_end precedes persistence on Pi 1.5.2. The server's response
+    // already includes this assistant, so the next delta starts after it.
+    const alreadyPersisted = branch.some((entry) => entry.type === "message" &&
+      extractAssistantResponseId(entry.message) === responseId);
     setContinuationState(sessionId, {
       responseId,
       modelKey: modelKey(model),
       updatedAt: Date.now(),
-      contextLength: getBranchMessageCount(ctx.sessionManager.getBranch() as BranchEntry[]),
+      contextLength: getBranchMessageCount(branch) + (alreadyPersisted ? 0 : 1),
     });
   });
+
+  // New Pi versions keep prompt patches and tool deltas in system messages.
+  // Fold them before serialization: additional_tools cannot express removals,
+  // and remote history has no anchors for the original system-message deltas.
+  // Feature detection keeps the legacy top-level-tools host loadable.
+  const foldSystem = Reflect.get(piAi, "getCurrentSystemMessage") as
+    | ((messages: AgentMessage[]) => AgentMessage | undefined)
+    | undefined;
+  if (foldSystem) {
+    // This event is absent from legacy Pi's type declarations as well as its
+    // runtime. Its message/context shape is shared with the older context hook.
+    const onFullContext = pi.on as unknown as (
+      event: "context_with_system",
+      handler: (event: { messages: AgentMessage[] }, ctx: ExtensionContext) =>
+        { messages: AgentMessage[] } | undefined,
+    ) => void;
+    onFullContext("context_with_system", (event, ctx) => {
+      if (!loadConfig(ctx.cwd).enabled || !ctx.model || !isOpenAICodexResponsesModel(ctx.model)) return;
+      if (!getMatchingRemoteState(getSessionId(ctx), ctx.model)) return;
+      const head = foldSystem(event.messages);
+      if (!head) return;
+      return { messages: [head, ...event.messages.filter((message) => (message as { role: string }).role !== "system")] };
+    });
+  }
 
   pi.on("before_provider_request", (event, ctx) => {
     const cfg = loadConfig(ctx.cwd);
